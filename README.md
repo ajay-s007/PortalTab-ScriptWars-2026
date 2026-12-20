@@ -43,28 +43,34 @@ A handoff message contains:
 - `ball`: `{ x, y, vx, vy }`
 
 ## README Questions
+Q1. How is the ball position preserved during handoff?
 
-### Q1. What exact values are sent when the ball crosses over? How is vertical alignment adjusted?
+The sender calculates the ball's desktop vertical position:
 
-The handoff message sends `from`, `to`, a unique `token`, and `ball: { x, y, vx, vy }`. The sender converts its ball center into desktop coordinates using its window bounds. It then subtracts the receiving window's desktop origin to calculate the receiving local `y` coordinate. The calculation is in `transferIfNeeded()`:
-
-```js
 const desktopY = own.y + ball.y;
 const peerY = desktopY - other.y;
-```
 
-The received position is clamped to the receiver viewport, while `vx` and `vy` are preserved.
+The received Y position is adjusted relative to the receiver window. The ball's velocity ("vx", "vy") is preserved during transfer.
 
-### Q2. What happens at the portal edge, and how are duplicate handoffs prevented?
+Q2. What happens at the portal edge, and how are duplicate handoffs prevented?
 
-`transferIfNeeded()` checks that the ball is moving outward through a connected edge. It sets `handoffLock` before sending the message, posts one transfer with a unique token, and freezes the sender's ball at the edge. The receiver stores received tokens in `receivedTokens` and ignores duplicate tokens. The sender lock and cooldown prevent repeated messages from the same crossing.
+"transferIfNeeded()" checks whether the ball is moving outward through a connected portal edge.
 
-## Evidence
+- Sets "handoffLock" before sending the message.
+- Sends one transfer message with a unique token.
+- Freezes the sender's ball at the edge.
+- The receiver stores received tokens in "receivedTokens" and ignores duplicates.
+- Sender lock and cooldown prevent repeated handoffs.
+
+Evidence
+
 Add screenshots or a short screen recording showing:
-- Two windows detected and connected.
-- Ball handoff from left window to right window.
-- Ball handoff from right window to left window.
-- Peer status after closing one window.
 
-## Technologies
+1. Two windows detected and connected.
+2. Ball handoff from left window to right window.
+3. Ball handoff from right window to left window.
+4. Peer status after closing one window.
+
+Technologies
+
 HTML5 · CSS3 · Vanilla JavaScript · Canvas · BroadcastChannel API · requestAnimationFrame · Window Geometry API
