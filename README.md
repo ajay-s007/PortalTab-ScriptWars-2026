@@ -62,7 +62,7 @@ Q2. What happens at the portal edge, and how are duplicate handoffs prevented?
 - The receiver stores received tokens in "receivedTokens" and ignores duplicates.
 - Sender lock and cooldown prevent repeated handoffs.
 
-Evidence
+## Evidence
 
 Add screenshots or a short screen recording showing:
 
@@ -71,6 +71,6 @@ Add screenshots or a short screen recording showing:
 3. Ball handoff from right window to left window.
 4. Peer status after closing one window.
 
-Technologies
+## Technologies
 
 HTML5 · CSS3 · Vanilla JavaScript · Canvas · BroadcastChannel API · requestAnimationFrame · Window Geometry API
