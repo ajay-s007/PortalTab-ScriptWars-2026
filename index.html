@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PortalTab — Script Wars 2026 Task 03</title>
+<style>
+:root{color-scheme:dark;--bg:#080d18;--panel:#111b2d;--line:#263752;--cyan:#45e5ff;--green:#69f0ae;--muted:#91a4c0}
+*{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;background:radial-gradient(circle at 50% 35%,#14233b,#080d18 65%);font:14px/1.4 system-ui,sans-serif;color:#eaf3ff}
+#stage{position:fixed;inset:0;touch-action:none}
+canvas{display:block;width:100%;height:100%}
+.hud{position:fixed;z-index:3;top:16px;left:16px;max-width:min(390px,calc(100vw - 32px));padding:14px 16px;background:#0d1728df;border:1px solid var(--line);border-radius:16px;backdrop-filter:blur(12px);box-shadow:0 12px 40px #0006}
+.brand{font-weight:800;letter-spacing:.12em;color:var(--cyan);font-size:12px}.heading{font-size:20px;font-weight:800;margin:3px 0 8px}.meta{display:flex;gap:8px;flex-wrap:wrap;color:var(--muted);font-size:12px}
+.pill{border:1px solid var(--line);border-radius:999px;padding:4px 8px}.status{color:var(--green)}.controls{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+button{border:1px solid #36506f;background:#182944;color:#eaf3ff;border-radius:10px;padding:9px 12px;font-weight:700;cursor:pointer}button:hover{border-color:var(--cyan);background:#1c3555}button.primary{background:#07516a;border-color:#087d9e}
+.hint{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);width:max-content;max-width:calc(100vw - 24px);text-align:center;color:#9eb2cf;background:#0b1424c9;border:1px solid var(--line);border-radius:999px;padding:8px 14px;font-size:12px}
+.edge{position:fixed;top:0;bottom:0;width:5px;opacity:0;transition:opacity .15s;pointer-events:none;z-index:2}.edge.left{left:0;background:var(--cyan);box-shadow:0 0 18px 5px var(--cyan)}.edge.right{right:0;background:var(--cyan);box-shadow:0 0 18px 5px var(--cyan)}.edge.active{opacity:1}
+@media(max-width:520px){.hud{top:8px;left:8px;padding:11px 12px}.heading{font-size:17px}.hint{bottom:8px;border-radius:12px}}
+</style>
+</head>
+<body>
+<div id="stage"><canvas id="world"></canvas></div>
+<div class="edge left" id="leftEdge"></div><div class="edge right" id="rightEdge"></div>
+<section class="hud">
+  <div class="brand">SCRIPT WARS 2026 · TASK 03</div>
+  <div class="heading">PortalTab</div>
+  <div class="meta"><span class="pill" id="windowId">Window: connecting…</span><span class="pill" id="peerStatus">Peer: searching</span></div>
+  <div class="meta" style="margin-top:7px"><span class="pill" id="position">Position: —</span><span class="pill" id="physics">Physics: ready</span></div>
+  <div class="controls"><button class="primary" id="spawn">＋ Reset / Spawn Ball</button><button id="launch">↗ Launch</button></div>
+</section>
+<div class="hint">Drag the ball to flick · Open this URL in two windows and place them side-by-side</div>
+<script>
+(() => {
+'use strict';
+const CHANNEL_NAME = 'portaltab-sync-v1';
+const HEARTBEAT_MS = 400;
+const PEER_TIMEOUT_MS = 1500;
+const BALL_RADIUS = 13;
+const channel = ('BroadcastChannel' in window) ? new BroadcastChannel(CHANNEL_NAME) : null;
+const id = (crypto.randomUUID ? crypto.randomUUID() : 'win-' + Math.random().toString(36).slice(2));
+const canvas = document.getElementById('world');
+const ctx = canvas.getContext('2d');
+const peerStatus = document.getElementById('peerStatus');
+const windowId = document.getElementById('windowId');
+const positionLabel = document.getElementById('position');
+const physicsLabel = document.getElementById('physics');
+const leftEdge = document.getElementById('leftEdge');
+const rightEdge = document.getElementById('rightEdge');
+windowId.textContent = 'Window: ' + id.slice(0,8);
+
+let width=0,height=0,dpr=1,lastFrame=0,lastHeartbeat=0;
+let peer=null, peers=new Map(), dragging=false, dragStart=null, lastPointer=null;
+let ball={x:180,y:180,vx:220,vy:145};
+let handoffLock=false, handoffCooldownUntil=0, transferredRecently=false;
+let running=true;
+
+function resize(){
+  dpr=Math.min(window.devicePixelRatio||1,2);
+  width=window.innerWidth;height=window.innerHeight;
+  canvas.width=Math.round(width*dpr);canvas.height=Math.round(height*dpr);
+  canvas.style.width=width+'px';canvas.style.height=height+'px';
+  ctx.setTransform(dpr,0,0,dpr,0,0);
+  ball.x=Math.max(BALL_RADIUS,Math.min(width-BALL_RADIUS,ball.x));
+  ball.y=Math.max(BALL_RADIUS,Math.min(height-BALL_RADIUS,ball.y));
+  announce();
+}
+function bounds(){
+  const chromeOffsetY=window.outerHeight-window.innerHeight;
+  return {id,x:window.screenX,y:window.screenY+chromeOffsetY,width:window.innerWidth,height:window.innerHeight,timestamp:Date.now()};
+}
+function announce(){
+  if(!channel)return;
+  const box=bounds();
+  channel.postMessage({type:'hello',from:id,bounds:box,at:Date.now()});
+}
+function sendHeartbeat(){
+  if(!channel)return;
+  const box=bounds();
+  channel.postMessage({type:'heartbeat',from:id,bounds:box,at:Date.now()});
+}
+function discover(){
+  const now=Date.now();
+  for(const [key,value] of peers){if(now-value.at>PEER_TIMEOUT_MS)peers.delete(key);}
+  peer=null;
+  let nearest=null,nearestDistance=Infinity;
+  for(const value of peers.values()){
+    const b=value.bounds, a=bounds();
+    const verticalOverlap=Math.min(a.y+a.height,b.y+b.height)-Math.max(a.y,b.y);
+    const nearRight=Math.abs((a.x+a.width)-b.x)<90;
+    const nearLeft=Math.abs((b.x+b.width)-a.x)<90;
+    if(verticalOverlap>40&&(nearRight||nearLeft)){
+      const distance=Math.abs((a.x+a.width)-b.x);
+      const score=Math.min(distance,Math.abs((b.x+b.width)-a.x));
+      if(score<nearestDistance){nearest=value;nearestDistance=score;}
+    }
+  }
+  peer=nearest;
+  peerStatus.textContent=peer?'Peer: connected':'Peer: searching';
+  peerStatus.classList.toggle('status',!!peer);
+  const side=peer?getNeighborSide(peer.bounds):null;
+  leftEdge.classList.toggle('active',side==='left');
+  rightEdge.classList.toggle('active',side==='right');
+}
+function getNeighborSide(b){
+  const a=bounds();
+  if(Math.abs((b.x+b.width)-a.x)<90)return 'left';
+  if(Math.abs((a.x+a.width)-b.x)<90)return 'right';
+  return null;
+}
+function onMessage(event){
+  const m=event.data||{};
+  if(!m.from||m.from===id)return;
+  if(m.type==='hello'||m.type==='heartbeat'){
+    peers.set(m.from,{bounds:m.bounds,at:Date.now()});
+    if(m.type==='hello')announce();
+    return;
+  }
+  if(m.type==='handoff'){
+    // Accept only a transfer addressed to this window and only once per transfer token.
+    if(m.to!==id||!m.token||receivedTokens.has(m.token))return;
+    receivedTokens.add(m.token);
+    if(receivedTokens.size>100){receivedTokens.clear();receivedTokens.add(m.token);}
+    handoffLock=false;
+    ball.x=Math.max(BALL_RADIUS+2,Math.min(width-BALL_RADIUS-2,m.ball.x));
+    ball.y=Math.max(BALL_RADIUS+2,Math.min(height-BALL_RADIUS-2,m.ball.y));
+    ball.vx=m.ball.vx;ball.vy=m.ball.vy;
+    physicsLabel.textContent='Physics: received';
+    transferredRecently=true;
+    setTimeout(()=>{transferredRecently=false;},250);
+  }
+}
+const receivedTokens=new Set();
+if(channel)channel.addEventListener('message',onMessage);
+else peerStatus.textContent='Peer: unsupported';
+
+function transferIfNeeded(){
+  if(!peer||!channel||handoffLock||Date.now()<handoffCooldownUntil)return;
+  const side=getNeighborSide(peer.bounds);
+  if(!side)return;
+  const movingOut=(side==='right'&&ball.x+BALL_RADIUS>=width&&ball.vx>0)||(side==='left'&&ball.x-BALL_RADIUS<=0&&ball.vx<0);
+  if(!movingOut)return;
+  const own=bounds(),other=peer.bounds;
+  // Convert the ball center to desktop coordinates, then into the peer viewport.
+  const desktopX=own.x+ball.x;
+  const desktopY=own.y+ball.y;
+  const peerX=desktopX-other.x;
+  const peerY=desktopY-other.y;
+  const token=id+':'+Date.now()+':'+Math.random().toString(36).slice(2);
+  const targetX=side==='right'?BALL_RADIUS+2:other.width-BALL_RADIUS-2;
+  const targetY=Math.max(BALL_RADIUS+2,Math.min(other.height-BALL_RADIUS-2,peerY));
+  handoffLock=true;
+  channel.postMessage({type:'handoff',from:id,to:peer.id,token,ball:{x:targetX,y:targetY,vx:ball.vx,vy:ball.vy}});
+  // Freeze this copy just beyond the edge; never emit a second handoff for the same crossing.
+  ball.x=side==='right'?width-BALL_RADIUS:BALL_RADIUS;
+  ball.vx=0;ball.vy=0;
+  handoffCooldownUntil=Date.now()+700;
+  physicsLabel.textContent='Physics: transferred';
+}
+function update(dt){
+  if(!dragging&&!handoffLock){
+    ball.x+=ball.vx*dt;ball.y+=ball.vy*dt;
+    if(ball.y-BALL_RADIUS<0){ball.y=BALL_RADIUS;ball.vy=Math.abs(ball.vy);}
+    if(ball.y+BALL_RADIUS>height){ball.y=height-BALL_RADIUS;ball.vy=-Math.abs(ball.vy);}
+    if(ball.x-BALL_RADIUS<0){
+      if(peer&&getNeighborSide(peer.bounds)==='left')transferIfNeeded();
+      else{ball.x=BALL_RADIUS;ball.vx=Math.abs(ball.vx);}
+    }
+    if(ball.x+BALL_RADIUS>width){
+      if(peer&&getNeighborSide(peer.bounds)==='right')transferIfNeeded();
+      else{ball.x=width-BALL_RADIUS;ball.vx=-Math.abs(ball.vx);}
+    }
+  }
+}
+function draw(){
+  ctx.clearRect(0,0,width,height);
+  // subtle guide grid
+  ctx.save();ctx.strokeStyle='rgba(120,160,210,.07)';ctx.lineWidth=1;
+  for(let x=0;x<width;x+=48){ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x,height);ctx.stroke();}
+  for(let y=0;y<height;y+=48){ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(width,y);ctx.stroke();}
+  ctx.restore();
+  const glow=ctx.createRadialGradient(ball.x,ball.y,2,ball.x,ball.y,36);
+  glow.addColorStop(0,'rgba(69,229,255,.35)');glow.addColorStop(1,'rgba(69,229,255,0)');
+  ctx.fillStyle=glow;ctx.beginPath();ctx.arc(ball.x,ball.y,36,0,Math.PI*2);ctx.fill();
+  ctx.fillStyle='#45e5ff';ctx.shadowColor='#45e5ff';ctx.shadowBlur=22;
+  ctx.beginPath();ctx.arc(ball.x,ball.y,BALL_RADIUS,0,Math.PI*2);ctx.fill();ctx.shadowBlur=0;
+  ctx.strokeStyle='#d9fbff';ctx.lineWidth=2;ctx.stroke();
+  positionLabel.textContent='Position: '+Math.round(ball.x)+', '+Math.round(ball.y);
+}
+function frame(time){
+  if(!running)return;
+  const dt=lastFrame?Math.min((time-lastFrame)/1000,.04):0;
+  lastFrame=time;update(dt);draw();
+  if(time-lastHeartbeat>HEARTBEAT_MS){sendHeartbeat();lastHeartbeat=time;discover();}
+  requestAnimationFrame(frame);
+}
+function pointerPosition(e){const r=canvas.getBoundingClientRect();return{x:e.clientX-r.left,y:e.clientY-r.top};}
+canvas.addEventListener('pointerdown',e=>{
+  const p=pointerPosition(e),d=Math.hypot(p.x-ball.x,p.y-ball.y);
+  if(d<=BALL_RADIUS+24){dragging=true;dragStart={x:ball.x,y:ball.y,time:performance.now()};lastPointer=p;ball.x=p.x;ball.y=p.y;ball.vx=0;ball.vy=0;canvas.setPointerCapture(e.pointerId);}
+});
+canvas.addEventListener('pointermove',e=>{
+  if(!dragging)return;const p=pointerPosition(e);ball.x=Math.max(BALL_RADIUS,Math.min(width-BALL_RADIUS,p.x));ball.y=Math.max(BALL_RADIUS,Math.min(height-BALL_RADIUS,p.y));lastPointer=p;
+});
+function endDrag(e){
+  if(!dragging)return;const p=pointerPosition(e),elapsed=Math.max(16,performance.now()-dragStart.time);
+  const dx=p.x-dragStart.x,dy=p.y-dragStart.y;
+  const scale=Math.min(3,Math.max(.7,220/elapsed));
+  ball.vx=Math.max(-900,Math.min(900,dx*scale*7));ball.vy=Math.max(-900,Math.min(900,dy*scale*7));
+  if(Math.hypot(ball.vx,ball.vy)<90){ball.vx=220;ball.vy=-120;}
+  dragging=false;physicsLabel.textContent='Physics: running';
+}
+canvas.addEventListener('pointerup',endDrag);canvas.addEventListener('pointercancel',endDrag);
+document.getElementById('spawn').addEventListener('click',()=>{
+  handoffLock=false;handoffCooldownUntil=0;ball={x:width*.35,y:height*.5,vx:260,vy:155};physicsLabel.textContent='Physics: reset';
+});
+document.getElementById('launch').addEventListener('click',()=>{
+  if(Math.hypot(ball.vx,ball.vy)<30){ball.vx=280;ball.vy=-170;}else{ball.vx*=1.35;ball.vy*=1.35;}
+  physicsLabel.textContent='Physics: launched';
+});
+window.addEventListener('resize',resize);
+window.addEventListener('beforeunload',()=>{
+  running=false;
+  if(channel){channel.postMessage({type:'bye',from:id});channel.close();}
+});
+resize();announce();requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
