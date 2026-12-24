@@ -3,7 +3,7 @@
 A two-window physics sandbox built with pure HTML, CSS and Vanilla JavaScript. Open the same page in two browser windows and place them side-by-side to test cross-window ball handoff.
 
 ## Live Demo
-Add your Netlify URL here after deployment.
+https://portaltab-scriptwars-2026.netlify.app/
 
 ## Features
 - Animated ball using `requestAnimationFrame` and delta time.
